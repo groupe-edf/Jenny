@@ -317,6 +317,7 @@ dists:
 publishes:
   dev:
     type: filesystem
+    linkmethod: symlink
     signexports: 1 # Uses default GPG key
     signkey: 0xXXXXXXXX
     dists:
@@ -327,6 +328,7 @@ publishes:
       - bookworm-updates
   iq:
     type: filesystem
+    linkmethod: hardlink
     suffix: -iq
     signexports: 1 # Uses default GPG key
     signkey: 0xYYYYYYYY
@@ -339,6 +341,7 @@ publishes:
   prod:
     type: filesystem
     path: /var/lib/jenny/aptly/public-prod
+    linkmethod: copy
     signexports: 1 # Uses default GPG key
     signkey: 0xZZZZZZZZ
     dists:

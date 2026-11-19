@@ -131,6 +131,7 @@ def load_config() -> None:
             jennyconfig["publishes"][pub][i] = raw["publishes"][pub][i]
 
         if jennyconfig["publishes"][pub]["type"] == "filesystem":
+            jennyconfig["publishes"][pub]["linkmethod"] = raw["publishes"][pub]["linkmethod"]
             jennyconfig["publishes"][pub]["path"] = raw["publishes"][pub]["path"]
             jennyconfig["publishes"][pub]["prefix"] = pub
         elif jennyconfig["publishes"][pub]["type"] == "s3":

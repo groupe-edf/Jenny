@@ -44,12 +44,15 @@ snapre = r"\w+"
 
 
 def _fill_publish_prefixes():
-    rootdirs = {}
+    filesystempublishendpoints = {}
     for bc_p in jennyconfig["publishes"]:
         if jennyconfig["publishes"][bc_p]["type"] != "filesystem":
             continue
         if "path" in jennyconfig["publishes"][bc_p]:
-            rootdirs["fs0"] = jennyconfig["publishes"][bc_p]["path"]
+            filesystempublishendpoints["fs0"] = {
+                "path": jennyconfig["publishes"][bc_p]["path"],
+                "linkmethod": jennyconfig["publishes"][bc_p]["linkmethod"],
+            }
             jennyconfig["publishes"][bc_p]["publishprefix"] = "fs0"
             break
     for bc_p in jennyconfig["publishes"]:
@@ -57,21 +60,28 @@ def _fill_publish_prefixes():
             continue
         if "path" in jennyconfig["publishes"][bc_p]:
             bc_path = jennyconfig["publishes"][bc_p]["path"]
-            if bc_path in rootdirs.values():
+            if bc_path in [v["path"] for v in filesystempublishendpoints.values()]:
                 continue
-            newindex = "fs%d" % len(rootdirs)
-            rootdirs[newindex] = bc_path
+            newindex = "fs%d" % len(filesystempublishendpoints)
+            filesystempublishendpoints[newindex] = {
+                "path": bc_path,
+                "linkmethod": jennyconfig["publishes"][bc_p]["linkmethod"],
+            }
         else:
             bc_path = os.path.join(aptly_basedir, "public")
-        irootdirs = {v: k for k, v in rootdirs.items()}
-        index = irootdirs[bc_path]
+        ifilesystempublishendpoints = {
+            v["path"]: k for k, v in filesystempublishendpoints.items()
+        }
+        index = ifilesystempublishendpoints[bc_path]
         jennyconfig["publishes"][bc_p]["publishprefix"] = index
         logger.debug("Setting %s for %s", index, bc_p)
-    if not rootdirs:
+    if not filesystempublishendpoints:
         default_rootdir = os.path.join(aptly_basedir, "public")
-        rootdirs = {"fs0": default_rootdir}
+        filesystempublishendpoints = {
+            "fs0": {"path": default_rootdir, "linkmethod": "hardlink"},
+        }
         jennyconfig["publishes"][default_rootdir]["publishprefix"] = "fs0"
-    jennyconfig["publishprefixes"] = rootdirs
+    jennyconfig["filesystempublishendpoints"] = filesystempublishendpoints
 
 
 _envvars = {
@@ -607,11 +617,11 @@ def _gen_aptly_config() -> None:
     fspes = {}
     s3pes = {}
     _fill_publish_prefixes()
-    for p in jennyconfig["publishprefixes"]:
-        fspes[p] = {
-            "linkMethod": "hardlink",
+    for k in jennyconfig["filesystempublishendpoints"]:
+        fspes[k] = {
+            "linkMethod": jennyconfig["filesystempublishendpoints"][k]["linkmethod"],
             "verifyMethod": "md5",
-            "rootDir": jennyconfig["publishprefixes"][p],
+            "rootDir": jennyconfig["filesystempublishendpoints"][k]["path"],
         }
     for p in jennyconfig["publishes"]:
         if jennyconfig["publishes"][p]["type"] != "s3":
@@ -1819,6 +1829,7 @@ def backend_drop_old_tmp_snapshots() -> None:
             continue
         logger.warning("Deleting snapshot %s", name)
         am.aptly_via_api.api_snapshots_delete(name)
+
 
 def backend_drop_old_autosnapshots() -> None:
     for i in am.aptly_via_api.api_snapshots_list()[1]:

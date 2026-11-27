@@ -1320,6 +1320,7 @@ def backend_migrate_all_packages(
             environment=toenv,
             packages=["*"],
             component=component,
+            publish=False,
             asyncpub=asyncpub,
         )
         impacted_dists.add(de2str(d, toenv))
@@ -1341,7 +1342,10 @@ def backend_migrate_all_packages(
             migrated[d].extend(plistbycomp[comp])
 
     for dist in sorted(list(impacted_dists)):
-        backend_publish_dist(dist, asyncpub=asyncpub)
+        backend_publish_dist(dist, asyncpub=asyncpub)   
+
+    # Workaround for https://github.com/aptly-dev/aptly/issues/1619
+    backend_drop_old_tmp_snapshots()
     return migrated
 
 

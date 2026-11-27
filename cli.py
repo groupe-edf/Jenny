@@ -146,40 +146,42 @@ def update() -> None:
 
 
 @jennycli
-def include_changes(dist: str, changes: str) -> None:
+def include_changes(dist: str, changes: str, asyncpub: bool = True) -> None:
     "Include a built package (*.changes) into a distribution"
     (environment, distribution) = str2de(dist)
     log_action_cli("include-changes", [environment], [distribution], [changes])
-    backend_include_changes(dist, changes)
+    backend_include_changes(dist, changes, asyncpub=asyncpub)
 
 
 @jennycli
-def include_debs(dist: str, *debs: list[str]) -> None:
+def include_debs(dist: str, *debs: list[str], asyncpub: bool = True) -> None:
     "Include one or multiple built package(s) (*.deb) into a distribution"
     (environment, distribution) = str2de(dist)
     log_action_cli("include-debs", [environment], [distribution], debs)
-    backend_include_debs(dist, debs)
+    backend_include_debs(dist, debs, asyncpub=asyncpub)
 
 
 @jennycli
-def migrate_package(dist: str, fromenv: str, toenv: str, package: str) -> None:
+def migrate_package(dist: str, fromenv: str, toenv: str, package: str, asyncpub: bool = True) -> None:
     "Copy a package from one environment to another"
     log_action_cli("migrate-package", [fromenv, toenv], [dist], [package])
     backend_migrate_packages(
         fromenv,
         toenv,
         {dist: [package]},
+        asyncpub=asyncpub
     )
 
 
 @jennycli
-def migrate_all_packages(fromenv: str, toenv: str, *dists: list[str]) -> None:
+def migrate_all_packages(fromenv: str, toenv: str, *dists: list[str], asyncpub: bool = True) -> None:
     "Copy all packages from one environment to another"
     log_action_cli("migrate-all-packages", [fromenv, toenv], dists, ["all"])
     backend_migrate_all_packages(
         fromenv,
         toenv,
         dists,
+        asyncpub=asyncpub
     )
 
 
@@ -216,19 +218,19 @@ def incoming_daemon() -> None:
 
 
 @jennycli
-def publish(target: str, *dists) -> None:
+def publish(target: str, *dists, asyncpub: bool = True) -> None:
     "Publish repository set"
     log_action_cli("publish", [], [], [])
-    backend_publish(target, dists)
+    backend_publish(target, dists, asyncpub=asyncpub)
 
 
 @jennycli
 def fill_distribution_from_source(
-    distribution: str, environment: str, url: str, suite: str
+    distribution: str, environment: str, url: str, suite: str, asyncpub: bool = True
 ) -> None:
     "Inject packages from an external source into a distribution"
     log_action_cli("fill-distribution-from-source", [environment], [distribution], [])
-    backend_fill_distribution_from_source(distribution, environment, url, suite)
+    backend_fill_distribution_from_source(distribution, environment, url, suite, asyncpub=asyncpub)
 
 
 @jennycli
@@ -254,9 +256,9 @@ def cleanup() -> None:
 
 @jennycli
 def add_package(
-    distribution: str, environment: str, component: str, *package: list[str]
+    distribution: str, environment: str, component: str, *package: list[str], asyncpub: bool = True
 ) -> None:
-    backend_add_package_from_files(distribution, environment, component, package)
+    backend_add_package_from_files(distribution, environment, component, package, asyncpub=asyncpub)
 
 
 @jennycli

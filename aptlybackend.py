@@ -1408,7 +1408,7 @@ def backend_empty_repository(
     distribution: str, environment: str, asyncpub=False
 ) -> list[PackageEntry]:
     return backend_remove_packages_from_formula(
-        distribution, environment, "Name", asyncpub=asyncpub
+        distribution, environment, "Name", publish=False, asyncpub=asyncpub
     )
 
 
@@ -1762,8 +1762,9 @@ def backend_fill_distribution_from_source(
             )
             data = data[batchsize:]
         logger.warning("Dropping temp mirror %s", mname)
-        backend_publish_dist(d, asyncpub=asyncpub)
         am.aptly_via_api.api_mirror_delete(mname)
+    logger.warning("Scheduling publication repo %s/%s", environment, distribution)
+    backend_publish_dist(d, asyncpub=asyncpub)
 
 
 def backend_search_package(

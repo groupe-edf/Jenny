@@ -928,7 +928,7 @@ def backend_update_aggregates(asyncpub=False) -> None:
                 # 3. Add all packages in a single API call per component
                 for comp, keys in keylists.items():
                     logger.warning(
-                        "Adding all %d packages from component %s in one go",
+                        "Adding all %d packages from component %s",
                         len(keys),
                         comp,
                     )

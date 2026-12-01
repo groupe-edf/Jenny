@@ -909,23 +909,33 @@ def backend_update_aggregates(asyncpub=False) -> None:
 
             de = de2str(aggregate, c["env"])
 
-            while fl:
-                sub = fl[:batchsize]
-                formula = "|".join(sub)
-                plist = backend_read_packages(de, q=formula)
-                while plist:
-                    keylists = {}
-                    for p in plist:
-                        if p.component not in keylists:
-                            keylists[p.component] = []
-                        keylists[p.component].append(p.key)
-                    for comp in keylists:
-                        am.aptly_via_api.api_repos_add_packages(
-                            dec2str(c["basename"], c["env"], comp),
-                            {"PackageRefs": keylists[comp]},
-                        )
-                    plist = plist[batchsize:]
-                fl = fl[batchsize:]
+            if not fl:
+                continue
+
+            # 1. Build a single giant formula
+            formula = "|".join(fl)
+            logger.info("Querying aggregate with formula: %s", formula)
+            plist = backend_read_packages(de, q=formula)
+
+            if plist:
+                keylists = {}
+                # 2. Group all results by component
+                for p in plist:
+                    if p.component not in keylists:
+                        keylists[p.component] = []
+                    keylists[p.component].append(p.key)
+
+                # 3. Add all packages in a single API call per component
+                for comp, keys in keylists.items():
+                    logger.warning(
+                        "Adding all %d packages from component %s in one go",
+                        len(keys),
+                        comp,
+                    )
+                    am.aptly_via_api.api_repos_add_packages(
+                        dec2str(c["basename"], c["env"], comp),
+                        {"PackageRefs": keys},
+                    )
         impacted_dists.add(de2str(c["basename"], c["env"]))
     for dist in sorted(list(impacted_dists)):
         backend_publish_dist(dist, asyncpub=asyncpub)
@@ -1226,22 +1236,28 @@ def backend_migrate_packages_expert(
         publish=False,
         asyncpub=asyncpub,
     )
-    while pkgs:
+    if pkgs:
+        # 1. Build one single, large query formula from all package names.
         formula = "|".join(
             [
                 "($Source (= %(pname)s),($PackageType (= deb)|$PackageType (= udeb)))|(Name (= %(pname)s))"
                 % {"pname": p}
-                for p in pkgs[:batchsize]
+                for p in pkgs
             ]
         )
+
+        # 2. Execute the search query once to get all matching packages.
         plist = backend_read_packages(de2str(fromdist, fromenv), q=formula)
+
+        # 3. Extract all the package keys from the result.
         keylist = [p.key for p in plist]
-        while keylist:
+
+        # 4. If packages were found, add them all in a single API call.
+        if keylist:
             am.aptly_via_api.api_repos_add_packages(
-                dec2str(todist, toenv, tocomp), {"PackageRefs": keylist[:batchsize]}
+                dec2str(todist, toenv, tocomp), {"PackageRefs": keylist}
             )
-            keylist = keylist[batchsize:]
-        pkgs = pkgs[batchsize:]
+
     backend_publish_dist(de2str(todist, toenv), asyncpub=asyncpub)
 
 
@@ -1258,6 +1274,7 @@ def backend_migrate_packages(
     for d in srcpkgs:
         migrated[d] = []
         fromdist = de2str(d, fromenv)
+        # Remove old packages before migrating.
         backend_remove_packages(
             distribution=d,
             environment=toenv,
@@ -1267,33 +1284,43 @@ def backend_migrate_packages(
             asyncpub=asyncpub,
         )
         impacted_dists.add(de2str(d, toenv))
-        srcpkgs[d] = list(srcpkgs[d])
-        while srcpkgs[d]:
-            formula = "|".join(
-                [
-                    "($Source (= %(pname)s),($PackageType (= deb)|$PackageType (= udeb)))|(Name (= %(pname)s))"
-                    % {"pname": p}
-                    for p in srcpkgs[d][:batchsize]
-                ]
-            )
-            plist = backend_read_packages(fromdist, fromsnap, q=formula)
-            plistbycomp = {}
-            for p in plist:
-                if component and p.component != component:
-                    continue
-                if p.component not in plistbycomp:
-                    plistbycomp[p.component] = []
-                plistbycomp[p.component].append(p)
-            for comp in plistbycomp:
-                crit = [p.key for p in plistbycomp[comp]]
-                while crit:
-                    am.aptly_via_api.api_repos_add_packages(
-                        dec2str(d, toenv, comp), {"PackageRefs": crit[:batchsize]}
-                    )
-                    crit = crit[batchsize:]
-                migrated[d].extend(plistbycomp[comp])
-            srcpkgs[d] = srcpkgs[d][batchsize:]
 
+        packages_to_migrate = list(srcpkgs[d])
+        if not packages_to_migrate:
+            continue
+
+        # 1. Build one single, large search formula from all package names.
+        # This avoids looping and sending multiple search queries.
+        formula = "|".join(
+            [
+                "($Source (= %(pname)s),($PackageType (= deb)|$PackageType (= udeb)))|(Name (= %(pname)s))"
+                % {"pname": p}
+                for p in packages_to_migrate
+            ]
+        )
+
+        # 2. Execute the search query only once to get all relevant packages.
+        all_found_packages = backend_read_packages(fromdist, fromsnap, q=formula)
+
+        # 3. Group the found packages by their component.
+        packages_by_component = {}
+        for p in all_found_packages:
+            if component and p.component != component:
+                continue
+            if p.component not in packages_by_component:
+                packages_by_component[p.component] = []
+            packages_by_component[p.component].append(p)
+
+        # 4. For each component, add all its packages in a single API call.
+        for comp, packages_in_comp in packages_by_component.items():
+            package_keys = [p.key for p in packages_in_comp]
+            if package_keys:
+                am.aptly_via_api.api_repos_add_packages(
+                    dec2str(d, toenv, comp), {"PackageRefs": package_keys}
+                )
+            migrated[d].extend(packages_in_comp)
+
+    # Publish all impacted distributions.
     for dist in sorted(list(impacted_dists)):
         backend_publish_dist(dist, asyncpub=asyncpub)
 
@@ -1315,6 +1342,7 @@ def backend_migrate_all_packages(
     for d in dists:
         migrated[d] = []
         fromdist = de2str(d, fromenv)
+        # Remove all existing packages from the destination to ensure a clean migration.
         backend_remove_packages(
             distribution=d,
             environment=toenv,
@@ -1324,25 +1352,42 @@ def backend_migrate_all_packages(
             asyncpub=asyncpub,
         )
         impacted_dists.add(de2str(d, toenv))
+
+        # Read all packages from the source distribution at once.
         plistfrom = backend_read_packages(fromdist)
+
+        # Group packages by their component.
         plistbycomp = {}
         for p in plistfrom:
+            # If a specific component is targeted, skip others.
             if component and p.component != component:
                 continue
             if p.component not in plistbycomp:
                 plistbycomp[p.component] = []
             plistbycomp[p.component].append(p)
-        for comp in plistbycomp:
-            crit = [p.key for p in plistbycomp[comp]]
-            while crit:
-                am.aptly_via_api.api_repos_add_packages(
-                    dec2str(d, toenv, comp), {"PackageRefs": crit[:batchsize]}
-                )
-                crit = crit[batchsize:]
-            migrated[d].extend(plistbycomp[comp])
 
+        # Process each component's packages.
+        for comp, packages in plistbycomp.items():
+            # Collect all package keys for the current component.
+            all_package_keys = [p.key for p in packages]
+
+            if all_package_keys:
+                # Add all packages for this component in a single API call.
+                # The 'while' loop that processed keys in batches has been removed.
+                logger.info(
+                    "Migrating %d packages to dist '%s' component '%s' in a single call.",
+                    len(all_package_keys),
+                    de2str(d, toenv, comp),
+                    comp,
+                )
+                am.aptly_via_api.api_repos_add_packages(
+                    dec2str(d, toenv, comp), {"PackageRefs": all_package_keys}
+                )
+                migrated[d].extend(packages)
+
+    # Publish all impacted distributions after all migrations are done.
     for dist in sorted(list(impacted_dists)):
-        backend_publish_dist(dist, asyncpub=asyncpub)   
+        backend_publish_dist(dist, asyncpub=asyncpub)
 
     # Workaround for https://github.com/aptly-dev/aptly/issues/1619
     backend_drop_old_tmp_snapshots()
@@ -1392,12 +1437,14 @@ def backend_remove_packages_from_formula(
     removed = []
     for comp in plistbycomp:
         crit = [p.key for p in plistbycomp[comp]]
-        while crit:
-            am.aptly_via_api.api_repos_delete_packages(
+        if crit:
+            logger.warning("Deleting all %d packages in a single call", len(crit))
+            _, res = am.aptly_via_api.api_repos_delete_packages(
                 dec2str(distribution, environment, comp),
-                {"PackageRefs": crit[:batchsize]},
+                {"PackageRefs": crit},
             )
-            crit = crit[batchsize:]
+        else:
+            logger.warning("No packages to delete.")
         removed.extend(plistbycomp[comp])
     if publish:
         backend_publish_dist(dist, asyncpub=asyncpub)
@@ -1755,12 +1802,18 @@ def backend_fill_distribution_from_source(
         _, data = am.aptly_via_api.api_mirror_packages(mname, spec={})
         logger.debug(data)
         logger.warning("Migrating packages from %s", mname)
-        while data:
+        if data:
+            logger.warning(
+                "Migrating all %d packages from %s in a single call", len(data), mname
+            )
             _, res = am.aptly_via_api.api_repos_add_packages(
                 dec2str(distribution, environment, comp),
-                {"PackageRefs": data[:batchsize]},
+                {"PackageRefs": data},
             )
-            data = data[batchsize:]
+            if "error" in res:
+                logger.error("Failed to add packages to repository: %s", res)
+        else:
+            logger.warning("No packages to migrate from mirror %s", mname)
         logger.warning("Dropping temp mirror %s", mname)
         am.aptly_via_api.api_mirror_delete(mname)
     logger.warning("Scheduling publication repo %s/%s", environment, distribution)

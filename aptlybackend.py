@@ -1375,7 +1375,7 @@ def backend_migrate_all_packages(
                 # Add all packages for this component in a single API call.
                 # The 'while' loop that processed keys in batches has been removed.
                 logger.info(
-                    "Migrating %d packages to dist '%s' component '%s' in a single call.",
+                    "Migrating %d packages to dist '%s' component '%s'.",
                     len(all_package_keys),
                     de2str(d, toenv, comp),
                     comp,
@@ -1438,7 +1438,7 @@ def backend_remove_packages_from_formula(
     for comp in plistbycomp:
         crit = [p.key for p in plistbycomp[comp]]
         if crit:
-            logger.warning("Deleting all %d packages in a single call", len(crit))
+            logger.warning("Deleting all %d packages", len(crit))
             _, res = am.aptly_via_api.api_repos_delete_packages(
                 dec2str(distribution, environment, comp),
                 {"PackageRefs": crit},
@@ -1804,7 +1804,7 @@ def backend_fill_distribution_from_source(
         logger.warning("Migrating packages from %s", mname)
         if data:
             logger.warning(
-                "Migrating all %d packages from %s in a single call", len(data), mname
+                "Migrating all %d packages from %s", len(data), mname
             )
             _, res = am.aptly_via_api.api_repos_add_packages(
                 dec2str(distribution, environment, comp),

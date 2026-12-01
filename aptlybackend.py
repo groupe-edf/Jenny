@@ -1784,7 +1784,9 @@ def backend_fill_distribution_from_source(
                 "Architectures": c["binary-architectures"],
                 "DownloadSources": c["has-sources"],
                 # Workaround for https://github.com/aptly-dev/aptly/issues/1673
-                "DownloadUdebs": c["udebs"] if "udebs" in c and comp == "main" else False,
+                "DownloadUdebs": c["udebs"]
+                if "udebs" in c and comp == "main"
+                else False,
             }
             # Workaround for packages being referenced in Sources but not actually present
             spec["Filter"] = "!Extra-Source-Only (yes)"
@@ -1804,9 +1806,7 @@ def backend_fill_distribution_from_source(
         logger.debug(data)
         logger.warning("Migrating packages from %s", mname)
         if data:
-            logger.warning(
-                "Migrating all %d packages from %s", len(data), mname
-            )
+            logger.warning("Migrating all %d packages from %s", len(data), mname)
             _, res = am.aptly_via_api.api_repos_add_packages(
                 dec2str(distribution, environment, comp),
                 {"PackageRefs": data},

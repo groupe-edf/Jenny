@@ -1783,7 +1783,8 @@ def backend_fill_distribution_from_source(
                 "Components": [comp] if comp != "flat" else [],
                 "Architectures": c["binary-architectures"],
                 "DownloadSources": c["has-sources"],
-                "DownloadUdebs": c["udebs"] if "udebs" in c else False,
+                # Workaround for https://github.com/aptly-dev/aptly/issues/1673
+                "DownloadUdebs": c["udebs"] if "udebs" in c and comp == "main" else False,
             }
             # Workaround for packages being referenced in Sources but not actually present
             spec["Filter"] = "!Extra-Source-Only (yes)"

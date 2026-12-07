@@ -14,48 +14,47 @@ are only available in the CLI:
  * include packages found in an incoming directory
 """
 
-import subprocess
-import argh
 import glob
-from pprint import pprint
-import platform
 import os
+import platform
 import pwd
 import re
+import subprocess
+from pprint import pprint
 
-from base import jenv
-from base import urlsep, de2str, str2de
-from jennylog import log_action
-from config import jennyconfig
+import argh
+
 from backend import (
-    backend_diff_dists_grouped,
-    backend_read_packages_grouped,
-    backend_include_changes,
-    backend_include_debs,
-    backend_migrate_packages,
-    backend_remove_packages,
-    backend_update_mirrors,
-    backend_update_aggregates,
-    backend_init,
-    backend_incoming_daemon,
-    backend_publish,
-    backend_fill_distribution_from_source,
-    backend_search_package,
-    backend_drop_old_tmp_snapshots,
-    backend_drop_old_autosnapshots,
-    backend_drop_upload_dirs,
     backend_add_package_from_files,
-    backend_migrate_all_packages,
-    backend_drop_all_publish,
+    backend_cleanup,
+    backend_clear_tasks,
     backend_create_snapshot,
     backend_delete_snapshot,
-    backend_list_snapshots,
-    backend_cleanup,
-    backend_tasks,
     backend_delete_task,
-    backend_clear_tasks,
+    backend_diff_dists_grouped,
+    backend_drop_all_publish,
+    backend_drop_old_autosnapshots,
+    backend_drop_old_tmp_snapshots,
+    backend_drop_upload_dirs,
+    backend_fill_distribution_from_source,
+    backend_include_changes,
+    backend_include_debs,
+    backend_incoming_daemon,
+    backend_init,
+    backend_list_snapshots,
+    backend_migrate_all_packages,
+    backend_migrate_packages,
+    backend_publish,
+    backend_read_packages_grouped,
+    backend_remove_packages,
+    backend_search_package,
+    backend_tasks,
+    backend_update_aggregates,
+    backend_update_mirrors,
 )
-
+from base import de2str, jenv, str2de, urlsep
+from config import jennyconfig
+from jennylog import log_action
 
 jennycli = argh.EntryPoint("Jenny")
 
@@ -94,9 +93,9 @@ def list_packages(distribution: str, env: str) -> None:
     #    print("%s/%s/%s" % (p.name, p.version, p.architecture))
     data = backend_read_packages_grouped(dist)
     for s in data:
-        print("Source package %s" % (s,))
+        print(f"Source package {s}")
         for p in data[s]:
-            print("  %s/%s/%s" % (p.name, p.version, p.architecture))
+            print(f"  {p.name}/{p.version}/{p.architecture}")
 
 
 # TODO fix rendering
@@ -146,41 +145,37 @@ def update() -> None:
 
 
 @jennycli
-def include_changes(dist: str, changes: str) -> None:
+def include_changes(dist: str, changes: str, asyncpub: bool = False) -> None:
     "Include a built package (*.changes) into a distribution"
     (environment, distribution) = str2de(dist)
     log_action_cli("include-changes", [environment], [distribution], [changes])
-    backend_include_changes(dist, changes)
+    backend_include_changes(dist, changes, asyncpub=asyncpub)
 
 
 @jennycli
-def include_debs(dist: str, *debs: list[str]) -> None:
+def include_debs(dist: str, *debs: list[str], asyncpub: bool = False) -> None:
     "Include one or multiple built package(s) (*.deb) into a distribution"
     (environment, distribution) = str2de(dist)
     log_action_cli("include-debs", [environment], [distribution], debs)
-    backend_include_debs(dist, debs)
+    backend_include_debs(dist, debs, asyncpub=asyncpub)
 
 
 @jennycli
-def migrate_package(dist: str, fromenv: str, toenv: str, package: str) -> None:
+def migrate_package(
+    dist: str, fromenv: str, toenv: str, package: str, asyncpub: bool = False
+) -> None:
     "Copy a package from one environment to another"
     log_action_cli("migrate-package", [fromenv, toenv], [dist], [package])
-    backend_migrate_packages(
-        fromenv,
-        toenv,
-        {dist: [package]},
-    )
+    backend_migrate_packages(fromenv, toenv, {dist: [package]}, asyncpub=asyncpub)
 
 
 @jennycli
-def migrate_all_packages(fromenv: str, toenv: str, *dists: list[str]) -> None:
+def migrate_all_packages(
+    fromenv: str, toenv: str, *dists: list[str], asyncpub: bool = False
+) -> None:
     "Copy all packages from one environment to another"
     log_action_cli("migrate-all-packages", [fromenv, toenv], dists, ["all"])
-    backend_migrate_all_packages(
-        fromenv,
-        toenv,
-        dists,
-    )
+    backend_migrate_all_packages(fromenv, toenv, dists, asyncpub=asyncpub)
 
 
 @jennycli
@@ -216,19 +211,21 @@ def incoming_daemon() -> None:
 
 
 @jennycli
-def publish(target: str, *dists) -> None:
+def publish(target: str, *dists, asyncpub: bool = False) -> None:
     "Publish repository set"
     log_action_cli("publish", [], [], [])
-    backend_publish(target, dists)
+    backend_publish(target, dists, asyncpub=asyncpub)
 
 
 @jennycli
 def fill_distribution_from_source(
-    distribution: str, environment: str, url: str, suite: str
+    distribution: str, environment: str, url: str, suite: str, asyncpub: bool = False
 ) -> None:
     "Inject packages from an external source into a distribution"
     log_action_cli("fill-distribution-from-source", [environment], [distribution], [])
-    backend_fill_distribution_from_source(distribution, environment, url, suite)
+    backend_fill_distribution_from_source(
+        distribution, environment, url, suite, asyncpub=asyncpub
+    )
 
 
 @jennycli
@@ -254,9 +251,15 @@ def cleanup() -> None:
 
 @jennycli
 def add_package(
-    distribution: str, environment: str, component: str, *package: list[str]
+    distribution: str,
+    environment: str,
+    component: str,
+    *package: list[str],
+    asyncpub: bool = False,
 ) -> None:
-    backend_add_package_from_files(distribution, environment, component, package)
+    backend_add_package_from_files(
+        distribution, environment, component, package, asyncpub=asyncpub
+    )
 
 
 @jennycli

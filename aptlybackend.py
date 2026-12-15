@@ -1557,42 +1557,131 @@ def backend_include_debs(dist: str, debs: list[str], asyncpub=False) -> None:
     backend_publish_dist(dist, asyncpub=asyncpub)
 
 
+def get_changes_referenced_files(changes_path: str) -> set[str]:
+    """Parse a .changes file using deb822 to extract the referenced files.
+
+    Reuses the exact same extraction pattern as backend_include_changes
+    (iterating over deb822 paragraphs and splitting the 'Files' field).
+    """
+    files: set[str] = set()
+    try:
+        with open(changes_path, "r", encoding="utf-8", errors="replace") as f:
+            for stanza in deb822.Packages.iter_paragraphs(f):
+                if "Files" in stanza:
+                    for line in stanza["Files"].split("\n"):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        parts = line.split(" ")
+                        if len(parts) >= 5:
+                            files.add(parts[4])
+    except Exception as exc:
+        logger.error("Failed to parse %s: %s", changes_path, exc)
+    return files
+
+
+def process_ready_changes(dist: str, incomingdir: str) -> set[str]:
+    """Inspect all *.changes in incomingdir and process complete sets.
+
+    Returns the set of filenames that are referenced by pending (incomplete)
+    .changes files, preventing standalone .deb ingestion from picking them up.
+    """
+    pending_referenced_files: set[str] = set()
+
+    for changesfile in glob.glob(os.path.join(incomingdir, "*.changes")):
+        if not os.path.exists(changesfile):
+            continue
+
+        expected_files = get_changes_referenced_files(changesfile)
+        if not expected_files:
+            continue
+
+        missing = [
+            f
+            for f in expected_files
+            if not os.path.exists(os.path.join(incomingdir, f))
+        ]
+
+        if not missing:
+            logger.info(
+                "All files present for %s in %s, processing changes...",
+                changesfile,
+                dist,
+            )
+            backend_include_changes(dist, changesfile, asyncpub=False)
+            logger.warning("Included %s in %s", changesfile, dist)
+        else:
+            logger.debug(
+                "Waiting for missing files for %s in %s: %s",
+                changesfile,
+                dist,
+                missing,
+            )
+            pending_referenced_files.update(missing)
+
+    return pending_referenced_files
+
+
 def backend_incoming_daemon() -> None:
     am.refresh_repo_list()
     i = inotify.adapters.Inotify()
-    watched = {}
+    watched: dict[str, str] = {}
+
+    # Initialize watches and process backlog
     for d in jennyconfig["dists"]:
         c = jennyconfig["dists"][d]
         if c["ismirror"]:
             continue
+
         incomingdir = os.path.join(jenny_basedir, "incoming", d)
         os.makedirs(incomingdir, exist_ok=True)
         i.add_watch(incomingdir)
         watched[incomingdir] = d
         logger.warning("Watching %s", incomingdir)
-        for changesfile in glob.glob(os.path.join(incomingdir, "*.changes")):
-            backend_include_changes(d, changesfile)
-            logger.warning("Included %s in %s", changesfile, d)
 
+        # 1. Process complete .changes first, gather files still awaiting missing parts
+        pending_refs = process_ready_changes(d, incomingdir)
+
+        # 2. Ingest standalone .deb files not tied to any pending .changes
+        for debfile_path in glob.glob(os.path.join(incomingdir, "*.deb")):
+            if os.path.basename(debfile_path) in pending_refs:
+                continue
+            backend_include_debs(d, [debfile_path], asyncpub=False)
+            logger.warning("Included standalone deb %s in %s", debfile_path, d)
+
+    # Main inotify event loop
     for event in i.event_gen(yield_nones=False):
         _, type_names, path, filename = event
 
         if path not in watched:
             continue
-        if not filename.endswith(".changes"):
+
+        # Ignore temporary files or irrelevant extensions
+        if not (
+            filename.endswith(".changes")
+            or filename.endswith(".deb")
+            or filename.endswith(".buildinfo")
+        ):
             continue
+
+        # Only act once files are fully written and closed or moved in atomically
+        if not (set(type_names) & {"IN_CLOSE_WRITE", "IN_MOVED_TO"}):
+            continue
+
+        filepath = os.path.join(path, filename)
+        if not os.path.exists(filepath):
+            continue
+
         dist = watched[path]
-        changesfile = os.path.join(path, filename)
-        if not os.path.exists(changesfile):
-            continue
-        if set(type_names) & {
-            "IN_CLOSE_WRITE",
-            "IN_CLOSE_NOWRITE",
-            "IN_MOVED_TO",
-            "IN_CREATE",
-        }:
-            backend_include_changes(dist, changesfile, asyncpub=False)
-            logger.warning("Included %s in %s", changesfile, dist)
+
+        # 1. Check if this new arrival completes any pending .changes
+        pending_refs = process_ready_changes(dist, path)
+
+        # 2. If it is a .deb and not part of any pending .changes, treat as standalone
+        if filename.endswith(".deb") and os.path.exists(filepath):
+            if filename not in pending_refs:
+                backend_include_debs(dist, [filepath], asyncpub=False)
+                logger.warning("Included standalone deb %s in %s", filepath, dist)
 
 
 def backend_publish_dist(dist: str, asyncpub=False) -> None:

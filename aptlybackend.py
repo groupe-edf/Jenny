@@ -20,7 +20,7 @@ import json.decoder
 from typing import Callable, Any, Optional
 import functools
 import uuid
-import requests
+import httpx
 import inotify.adapters
 import urllib.parse
 import datetime
@@ -137,24 +137,30 @@ def _validate_snapshot_name(name):
 
 class AptlyApiClient:
     def __init__(self):
-        self.api_get = functools.partial(self.api_request, requests.get)
-        self.api_post = functools.partial(self.api_request, requests.post)
-        self.api_put = functools.partial(self.api_request, requests.put)
-        self.api_delete = functools.partial(self.api_request, requests.delete)
+        # httpx.Client enables connection pooling and custom timeout configuration
+        # (a high timeout is required for large file transfers such as 10 GB packages)
+        self.client = httpx.Client(timeout=httpx.Timeout(3600.0, connect=10.0))
+
+        # Use self.client.request via HTTP verb strings so that DELETE (and others) can carry a payload
+        self.api_get = functools.partial(self.api_request, "GET")
+        self.api_post = functools.partial(self.api_request, "POST")
+        self.api_put = functools.partial(self.api_request, "PUT")
+        self.api_delete = functools.partial(self.api_request, "DELETE")
+
         t0 = time.time()
         while time.time() < t0 + 2:
             try:
                 self.api_ready()
                 break
-            except requests.exceptions.ConnectionError:
+            except (httpx.ConnectError, httpx.NetworkError):
                 time.sleep(0.05)
                 continue
 
     def api_request(
         self,
-        call: Callable[..., requests.Response],
+        method: str,
         sub_url: str,
-        data: dict = None,
+        data: Any = None,
         params: dict = None,
         headers: dict = None,
         files: dict = None,
@@ -163,25 +169,34 @@ class AptlyApiClient:
         logger.debug(url)
         logger.debug(data)
         logger.debug(params)
-        logger.debug(files)
-        if data:
-            if params:
-                r = call(url, data=data, params=params, headers=headers, files=files)
+        # Avoid logging open file descriptor objects
+        logger.debug(list(files.keys()) if files else None)
+
+        kwargs = {}
+        if data is not None:
+            # In httpx, raw strings or bytes are passed via 'content', whereas mappings go to 'data'
+            if isinstance(data, (str, bytes)):
+                kwargs["content"] = data
             else:
-                r = call(url, data=data, headers=headers, files=files)
-        else:
-            if params:
-                r = call(url, params=params, headers=headers, files=files)
-            else:
-                r = call(url, headers=headers, files=files)
+                kwargs["data"] = data
+        if params is not None:
+            kwargs["params"] = params
+        if headers is not None:
+            kwargs["headers"] = headers
+        if files is not None:
+            kwargs["files"] = files
+
+        r = self.client.request(method, url, **kwargs)
 
         try:
             j = r.json()
-        except json.decoder.JSONDecodeError:
+        except (json.decoder.JSONDecodeError, ValueError):
             j = None
 
         if r.status_code >= 300:
-            e = HTTPException(f"API call {call} returned status code {r.status_code}")
+            e = HTTPException(
+                f"API call {method} {sub_url} returned status code {r.status_code}"
+            )
             e.status_code = r.status_code
             e.json = j
             raise e
@@ -364,12 +379,16 @@ class AptlyApiClient:
     ## FILES
     #############
 
-    def api_files_upload(self, dirname: str, files=dict):
-        status_code, ret = self.api_post(
-            "files/" + urllib.parse.quote(dirname, safe=""), files=files
-        )
-        logger.debug("api_files_upload returned %d", status_code)
-        return status_code, ret
+    def api_files_upload(self, dirname: str, filepaths: list):
+        endpoint = "files/" + urllib.parse.quote(dirname, safe="")
+
+        for path in filepaths:
+            filename = os.path.basename(path)
+            with open(path, "rb") as f:
+                status_code, response = self.api_post(
+                    endpoint, files={"file": (filename, f)}
+                )
+        return status_code, response
 
     def api_files_list_dirs(self):
         status_code, ret = self.api_get("files")
@@ -1468,42 +1487,47 @@ def backend_include_changes(dist: str, changes: str, asyncpub=False) -> None:
     distribution, environment = str2de(dist)
 
     packagedir = os.path.dirname(changes)
-    packagefiles = {os.path.basename(changes): open(changes, mode="rb")}
-    for stanza in deb822.Packages.iter_paragraphs(open(changes)):
-        if "Files" in stanza:
-            for line in stanza["Files"].split("\n"):
-                line = line.strip()
-                if not line:
-                    continue
-                filename = line.split(" ")[4]
-                packagefiles[filename] = open(
-                    os.path.join(packagedir, filename), mode="rb"
+    filepaths = [changes]
+    component = distcomponents[0]
+
+    with open(changes, "r", encoding="utf-8", errors="replace") as f:
+        for stanza in deb822.Packages.iter_paragraphs(f):
+            if "Files" in stanza:
+                for line in stanza["Files"].split("\n"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    filename = line.split(" ")[4]
+                    filepath = os.path.join(packagedir, filename)
+                    filepaths.append(filepath)
+
+                    if filename.endswith(".deb") or filename.endswith(".udeb"):
+                        control = debfile.DebFile(filepath).debcontrol()
+                        if "Section" in control:
+                            sec_comp = control["Section"].split("/")[0]
+                            component = (
+                                sec_comp
+                                if sec_comp in distcomponents
+                                else distcomponents[0]
+                            )
+            if "Source" in stanza:
+                backend_remove_packages(
+                    distribution=c["basename"],
+                    environment=c["env"],
+                    packages=[stanza["Source"]],
+                    component=component,
+                    publish=False,
                 )
-                if filename.endswith(".deb") or filename.endswith(".udeb"):
-                    control = debfile.DebFile(
-                        os.path.join(packagedir, filename)
-                    ).debcontrol()
-                    if "Section" in control:
-                        component = (
-                            control["Section"].split("/")[0]
-                            if control["Section"].split("/")[0] in distcomponents
-                            else distcomponents[0]
-                        )
-        if "Source" in stanza:
-            backend_remove_packages(
-                distribution=c["basename"],
-                environment=c["env"],
-                packages=[stanza["Source"]],
-                component=component,
-                publish=False,
-            )
+
     tmp = str(uuid.uuid4())
-    am.aptly_via_api.api_files_upload(tmp, files=packagefiles)
+    am.aptly_via_api.api_files_upload(tmp, filepaths=filepaths)
     dec = dec2str(distribution, environment, component)
     am.aptly_via_api.api_repos_add_from_upload(dec, tmp)
     am.aptly_via_api.api_files_delete_dir(tmp)
-    for filename in packagefiles:
-        os.unlink(os.path.join(packagedir, filename))
+
+    for path in filepaths:
+        if os.path.exists(path):
+            os.unlink(path)
 
     backend_publish_dist(dist, asyncpub=asyncpub)
 
@@ -1514,28 +1538,28 @@ def backend_include_debs(dist: str, debs: list[str], asyncpub=False) -> None:
     if c["ismirror"]:
         return
     distribution, environment = str2de(dist)
-    packagefiles = {}
     tmp = str(uuid.uuid4())
     removesets = {}
+
     for deb in debs:
-        packagefiles = {os.path.basename(deb): open(deb, mode="rb")}
         # Search component in debian/control or set to first component of distribution
         control = debfile.DebFile(deb).debcontrol()
+        component = distcomponents[0]
         if "Section" in control:
-            component = (
-                control["Section"].split("/")[0]
-                if control["Section"].split("/")[0] in distcomponents
-                else distcomponents[0]
-            )
-            target = f"{tmp}-{component}"
-            if component not in removesets:
-                removesets[component] = set()
+            sec_comp = control["Section"].split("/")[0]
+            component = sec_comp if sec_comp in distcomponents else distcomponents[0]
+
+        target = f"{tmp}-{component}"
+        if component not in removesets:
+            removesets[component] = set()
+
         if "Source" in control:
-            # The Source: field may contain a version number, strip it
             removesets[component].add(re.sub(" .*", "", control["Source"]))
         elif "Package" in control:
             removesets[component].add(control["Package"])
-        am.aptly_via_api.api_files_upload(target, files=packagefiles)
+
+        # Upload .deb directly by its filepath
+        am.aptly_via_api.api_files_upload(target, filepaths=[deb])
 
     for component in removesets:
         backend_remove_packages(
@@ -1551,137 +1575,114 @@ def backend_include_debs(dist: str, debs: list[str], asyncpub=False) -> None:
         am.aptly_via_api.api_files_delete_dir(target)
 
     for deb in debs:
-        packagedir = os.path.dirname(deb)
-        os.unlink(os.path.join(packagedir, deb))
+        if os.path.exists(deb):
+            os.unlink(deb)
 
     backend_publish_dist(dist, asyncpub=asyncpub)
 
 
-def get_changes_referenced_files(changes_path: str) -> set[str]:
-    """Parse a .changes file using deb822 to extract the referenced files.
-
-    Reuses the exact same extraction pattern as backend_include_changes
-    (iterating over deb822 paragraphs and splitting the 'Files' field).
-    """
-    files: set[str] = set()
+def get_changes_expected_files(changes_path: str) -> list[str]:
+    """Return the list of files referenced in the .changes file."""
+    expected = []
     try:
         with open(changes_path, "r", encoding="utf-8", errors="replace") as f:
             for stanza in deb822.Packages.iter_paragraphs(f):
                 if "Files" in stanza:
-                    for line in stanza["Files"].split("\n"):
-                        line = line.strip()
-                        if not line:
-                            continue
-                        parts = line.split(" ")
+                    for line in stanza["Files"].splitlines():
+                        parts = line.strip().split()
                         if len(parts) >= 5:
-                            files.add(parts[4])
-    except Exception as exc:
-        logger.error("Failed to parse %s: %s", changes_path, exc)
-    return files
+                            expected.append(parts[4])
+    except Exception as e:
+        logger.warning("Error parsing file %s: %s", changes_path, e)
+    return expected
+
+
+def is_changes_complete(changes_path: str) -> bool:
+    """Check whether all files referenced in the .changes file are present on disk."""
+    incomingdir = os.path.dirname(changes_path)
+    expected_files = get_changes_expected_files(changes_path)
+    if not expected_files:
+        return False
+
+    for filename in expected_files:
+        filepath = os.path.join(incomingdir, filename)
+        if not os.path.exists(filepath):
+            return False
+        # Safety check: ensure file size is non-zero
+        if os.path.getsize(filepath) == 0:
+            return False
+    return True
 
 
 def process_ready_changes(dist: str, incomingdir: str) -> set[str]:
-    """Inspect all *.changes in incomingdir and process complete sets.
-
-    Returns the set of filenames that are referenced by pending (incomplete)
-    .changes files, preventing standalone .deb ingestion from picking them up.
-    """
-    pending_referenced_files: set[str] = set()
-
+    """Process all complete .changes files and return the set of consumed files."""
+    consumed_files = set()
     for changesfile in glob.glob(os.path.join(incomingdir, "*.changes")):
-        if not os.path.exists(changesfile):
-            continue
-
-        expected_files = get_changes_referenced_files(changesfile)
-        if not expected_files:
-            continue
-
-        missing = [
-            f
-            for f in expected_files
-            if not os.path.exists(os.path.join(incomingdir, f))
-        ]
-
-        if not missing:
-            logger.info(
-                "All files present for %s in %s, processing changes...",
-                changesfile,
-                dist,
-            )
-            backend_include_changes(dist, changesfile, asyncpub=False)
-            logger.warning("Included %s in %s", changesfile, dist)
+        if is_changes_complete(changesfile):
+            logger.warning("Complete changes detected: %s in %s", changesfile, dist)
+            expected = get_changes_expected_files(changesfile)
+            consumed_files.add(os.path.basename(changesfile))
+            consumed_files.update(expected)
+            backend_include_changes(dist, changesfile, asyncpub=True)
+            logger.warning("Integration finished for %s", changesfile)
         else:
-            logger.debug(
-                "Waiting for missing files for %s in %s: %s",
-                changesfile,
-                dist,
-                missing,
-            )
-            pending_referenced_files.update(missing)
-
-    return pending_referenced_files
+            logger.warning("Incomplete changes (waiting for binaries): %s", changesfile)
+    return consumed_files
 
 
 def backend_incoming_daemon() -> None:
     am.refresh_repo_list()
     i = inotify.adapters.Inotify()
-    watched: dict[str, str] = {}
+    watched = {}
 
-    # Initialize watches and process backlog
-    for d in jennyconfig["dists"]:
-        c = jennyconfig["dists"][d]
-        if c["ismirror"]:
+    for d, c in jennyconfig["dists"].items():
+        if c.get("ismirror"):
             continue
-
         incomingdir = os.path.join(jenny_basedir, "incoming", d)
         os.makedirs(incomingdir, exist_ok=True)
         i.add_watch(incomingdir)
         watched[incomingdir] = d
         logger.warning("Watching %s", incomingdir)
 
-        # 1. Process complete .changes first, gather files still awaiting missing parts
-        pending_refs = process_ready_changes(d, incomingdir)
+        # Catch up on startup
+        process_ready_changes(d, incomingdir)
 
-        # 2. Ingest standalone .deb files not tied to any pending .changes
-        for debfile_path in glob.glob(os.path.join(incomingdir, "*.deb")):
-            if os.path.basename(debfile_path) in pending_refs:
-                continue
-            backend_include_debs(d, [debfile_path], asyncpub=False)
-            logger.warning("Included standalone deb %s in %s", debfile_path, d)
-
-    # Main inotify event loop
     for event in i.event_gen(yield_nones=False):
         _, type_names, path, filename = event
 
         if path not in watched:
             continue
 
-        # Ignore temporary files or irrelevant extensions
-        if not (
-            filename.endswith(".changes")
-            or filename.endswith(".deb")
-            or filename.endswith(".buildinfo")
-        ):
-            continue
+        dist = watched[path]
+        filepath = os.path.join(path, filename)
 
-        # Only act once files are fully written and closed or moved in atomically
+        # React only when the file write is completed
         if not (set(type_names) & {"IN_CLOSE_WRITE", "IN_MOVED_TO"}):
             continue
 
-        filepath = os.path.join(path, filename)
         if not os.path.exists(filepath):
             continue
 
-        dist = watched[path]
+        logger.warning("Detected file %s with event %s", filepath, type_names)
 
-        # 1. Check if this new arrival completes any pending .changes
-        pending_refs = process_ready_changes(dist, path)
+        # Case 1: Upload finished for a .changes or a .deb belonging to a .changes
+        if filename.endswith(".changes") or filename.endswith(".deb"):
+            consumed = process_ready_changes(dist, path)
 
-        # 2. If it is a .deb and not part of any pending .changes, treat as standalone
-        if filename.endswith(".deb") and os.path.exists(filepath):
-            if filename not in pending_refs:
-                backend_include_debs(dist, [filepath], asyncpub=False)
-                logger.warning("Included standalone deb %s in %s", filepath, dist)
+        # Case 2: Standalone .deb file (not claimed by any .changes)
+        if filename.endswith(".deb") and filename not in consumed:
+            # Check if this deb is expected by any pending .changes
+            is_claimed = False
+            for cfile in glob.glob(os.path.join(path, "*.changes")):
+                if filename in get_changes_expected_files(cfile):
+                    is_claimed = True
+                    break
+
+            # If the deb is standalone (no pending .changes references it)
+            if not is_claimed:
+                logger.info("Standalone .deb detected: %s", filepath)
+                backend_include_debs(dist, [filepath], asyncpub=True)
+                logger.info("Standalone .deb inclusion finished: %s", filename)
 
 
 def backend_publish_dist(dist: str, asyncpub=False) -> None:
@@ -2019,9 +2020,6 @@ def backend_add_package_from_files(
     package: list[str],
     asyncpub=False,
 ) -> None:
-    """$ curl -X POST http://localhost:8080/api/repos/repo1/file/aptly-0.9
-    {"FailedFiles":[],"Report":{"Warnings":[],"Added":["aptly_0.9~dev+217+ge5d646c_i386 added"],"Removed":[]}}
-    """
     dec = dec2str(distribution, environment, component)
     de = de2str(distribution, environment)
     if de not in jennyconfig["dists"]:
@@ -2032,10 +2030,10 @@ def backend_add_package_from_files(
         )
     if jennyconfig["dists"][de]["ismirror"]:
         raise RuntimeError("Can't insert packages into a mirror")
+
     tmp = str(uuid.uuid4())
-    am.aptly_via_api.api_files_upload(
-        tmp, files={os.path.basename(f): open(f, mode="rb") for f in package}
-    )
+    # 'package' already contains the list of file paths
+    am.aptly_via_api.api_files_upload(tmp, filepaths=package)
     am.aptly_via_api.api_repos_add_from_upload(dec, tmp)
     backend_publish_dist(de, asyncpub=asyncpub)
 

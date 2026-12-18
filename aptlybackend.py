@@ -673,7 +673,7 @@ def _gen_aptly_config() -> None:
         "skipLegacyPool": True,
         "ppaDistributorID": "ubuntu",
         "ppaCodename": "",
-        "skipContentsPublishing": True,
+        "skipContentsPublishing": False,
         "skipBz2Publishing": True,
         "SwiftPublishEndpoints": {},
         "AzurePublishEndpoints": {},
@@ -1763,7 +1763,7 @@ def backend_publish(target: str, sources: list[str] = None, asyncpub=False) -> N
                 "GpgKey": jennyconfig["publishes"][target]["signkey"],
                 "Skip": not jennyconfig["publishes"][target]["signexports"],
             },
-            "SkipContents": True,
+            "SkipContents": False,
         }
         if (
             "backports" in jennyconfig["dists"][source]
@@ -1799,7 +1799,7 @@ def backend_publish(target: str, sources: list[str] = None, asyncpub=False) -> N
             for field in spec.keys():
                 # Signing field is not present in GET /api/publish response
                 # The Sources and Snapshots fields may change with each publication.
-                if field not in ("Signing", "Snapshots", "Sources", "MultiDist"):
+                if field not in ("Signing", "Snapshots", "Sources", "MultiDist", "SkipContents"):
                     if isinstance(spec[field], list):
                         if set(spec[field]) != set(publish[field]):
                             field_changed.add(field)

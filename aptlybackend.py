@@ -1665,9 +1665,8 @@ def backend_incoming_daemon() -> None:
 
         logger.warning("Detected file %s with event %s", filepath, type_names)
 
-        # Case 1: Upload finished for a .changes or a .deb belonging to a .changes
-        if filename.endswith(".changes") or filename.endswith(".deb"):
-            consumed = process_ready_changes(dist, path)
+        # Case 1: Whenever a file finishes writing, check if any pending .changes has become complete
+        consumed = process_ready_changes(dist, path) or set()
 
         # Case 2: Standalone .deb file (not claimed by any .changes)
         if filename.endswith(".deb") and filename not in consumed:
